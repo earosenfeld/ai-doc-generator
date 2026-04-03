@@ -1,0 +1,396 @@
+"""Prompt templates for each documentation type."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _read_file_safely(filepath: Path, max_lines: int = 300) -> str:
+    """Read a file with size limits, returning its content or an error note."""
+    try:
+        with open(filepath, "r", errors="ignore") as f:
+            lines = f.readlines()[:max_lines]
+            return "".join(lines)
+    except Exception as e:
+        return f"[Could not read file: {e}]"
+
+
+def _make_title(name: str) -> str:
+    """Convert a project/module name to a human-friendly title."""
+    return name.replace("_", " ").replace("-", " ").title()
+
+
+def _build_source_context(
+    pkg: dict[str, Any],
+    *,
+    max_per_lang: int = 5,
+    max_lines: int = 150,
+) -> str:
+    """Concatenate source file excerpts for prompt context."""
+    sections: list[str] = []
+
+    file_lists: list[tuple[str, str]] = [
+        ("python_files", "Python"),
+        ("typescript_files", "TypeScript"),
+        ("javascript_files", "JavaScript"),
+        ("cpp_files", "C++"),
+        ("header_files", "Header"),
+        ("go_files", "Go"),
+        ("rust_files", "Rust"),
+        ("java_files", "Java"),
+        ("vue_files", "Vue"),
+        ("shell_files", "Shell"),
+    ]
+
+    for key, label in file_lists:
+        files: list[Path] = pkg.get(key, [])
+        for f in files[:max_per_lang]:
+            sections.append(f"\n## {label}: {f.name}\n")
+            sections.append(_read_file_safely(f, max_lines=max_lines))
+
+    return "".join(sections)
+
+
+def _format_language_summary(pkg: dict[str, Any]) -> str:
+    """Produce a bulleted summary of detected languages."""
+    langs: dict[str, int] = pkg.get("languages", {})
+    if not langs:
+        return "- (none detected)"
+    lines: list[str] = []
+    for name, count in sorted(langs.items(), key=lambda x: -x[1]):
+        lines.append(f"- **{name}**: {count} files")
+    return "\n".join(lines)
+
+
+def _format_frameworks(pkg: dict[str, Any]) -> str:
+    frameworks: list[str] = pkg.get("frameworks", [])
+    if not frameworks:
+        return "None detected"
+    return ", ".join(sorted(set(frameworks)))
+
+
+def _format_entry_points(pkg: dict[str, Any]) -> str:
+    eps: list[Path] = pkg.get("entry_points", [])
+    if not eps:
+        return "None detected"
+    return ", ".join(f"`{e.name}`" for e in eps[:10])
+
+
+# ---------------------------------------------------------------------------
+# Index prompt
+# ---------------------------------------------------------------------------
+
+def build_index_prompt(pkg: dict[str, Any]) -> str:
+    """Generate prompt for index.md — project/module overview."""
+
+    source_ctx = _build_source_context(pkg, max_per_lang=3, max_lines=100)
+    title = _make_title(pkg["name"])
+
+    return f"""\
+Generate comprehensive overview documentation for the project '{pkg["name"]}'.
+
+## Project Information
+- **Name**: {pkg["name"]}
+- **Project Types**: {", ".join(pkg.get("project_types", [])) or "Unknown"}
+- **Frameworks**: {_format_frameworks(pkg)}
+- **Entry Points**: {_format_entry_points(pkg)}
+- **Lines of Code**: ~{pkg["lines_of_code"]}
+- **Complexity Score**: {pkg.get("complexity", 0):.1f}
+
+### Languages
+{_format_language_summary(pkg)}
+
+## Instructions
+
+You are an expert technical writer. Analyze the source code context below
+and generate a polished, accurate `index.md`. Only describe what actually exists
+in the code — do not invent features or APIs not present in the source.
+
+Use these sections:
+
+### 1. Title and Tagline
+```markdown
+# {title}
+
+> [One-sentence description based on what the code actually does]
+```
+
+### 2. Overview
+- What the project does and why it exists (infer from code structure and naming)
+- Key features (3-5 bullet points, each grounded in the source code)
+- Target audience / use cases
+
+### 3. Architecture Diagram
+Use a Mermaid `flowchart TB` or `graph TB` diagram showing:
+- Main components or modules (from actual file/directory structure)
+- Data flow between them
+- External integrations (if any — e.g., APIs, databases, message queues)
+
+### 4. Quick Start
+- Prerequisites / installation steps (infer from config files detected)
+- Basic usage example (code or CLI commands)
+
+### 5. Project Structure
+Show the directory layout with brief annotations:
+```
+project-name/
+├── src/          # Source code
+├── tests/        # Test suite
+└── ...
+```
+
+### 6. Dependencies
+- Key runtime dependencies (infer from package manifests)
+- Dev dependencies worth noting
+
+### 7. Related Documentation
+```markdown
+## Related Documentation
+
+- [Function Reference](./function-reference.md) - Detailed API docs
+- [Architecture](./architecture.md) - Technical deep-dive
+```
+
+### 8. Footer
+```markdown
+---
+<!-- @generated by aidoc -->
+```
+
+## Source Code Context
+{source_ctx}
+
+## Output Format
+
+Generate ONLY the markdown content for index.md. No commentary outside the document.
+Start with the H1 title and end with the footer. Be accurate — only describe
+functionality that is evident from the code provided above.
+""".strip()
+
+
+# ---------------------------------------------------------------------------
+# Function reference prompt
+# ---------------------------------------------------------------------------
+
+def build_function_reference_prompt(pkg: dict[str, Any]) -> str:
+    """Generate prompt for function-reference.md — detailed code-level API docs."""
+
+    source_ctx = _build_source_context(pkg, max_per_lang=8, max_lines=200)
+    title = _make_title(pkg["name"])
+
+    return f"""\
+Generate a complete function/class reference for the project '{pkg["name"]}'.
+
+## Project Information
+- **Name**: {pkg["name"]}
+- **Primary Language**: {pkg.get("primary_language", "Unknown")}
+- **Frameworks**: {_format_frameworks(pkg)}
+
+### Languages
+{_format_language_summary(pkg)}
+
+## Instructions
+
+You are an expert technical writer. Analyze the source code below and generate
+a polished `function-reference.md` documenting ALL public classes, functions,
+and exported APIs found in the source code. Only document what actually exists.
+
+### 1. Title
+```markdown
+# {title} Function Reference
+
+> Complete API documentation for developers
+```
+
+### 2. Core Classes
+
+For each major class / struct / type:
+
+```markdown
+### ClassName
+
+**File**: `path/to/file.ext`
+
+**Purpose**: What this class does.
+
+**Definition:**
+\\```language
+// Class/struct definition with public members
+\\```
+
+**Methods:**
+
+#### methodName()
+\\```language
+returnType methodName(paramType param1)
+\\```
+
+**Purpose**: What it does.
+
+**Parameters:**
+- `param1` — description
+
+**Returns**: description
+
+**Example:**
+\\```language
+// Usage example
+\\```
+```
+
+### 3. Standalone Functions
+
+For each public/exported function not in a class.
+
+### 4. Constants and Configuration
+
+Document important exported constants, enums, or config objects.
+
+### 5. Usage Patterns
+
+Show 2-3 common usage patterns with complete examples.
+
+### 6. Related Documentation
+```markdown
+## Related Documentation
+
+- [Index](./index.md) - Project overview
+- [Architecture](./architecture.md) - Technical deep-dive
+```
+
+### 7. Footer
+```markdown
+---
+<!-- @generated by aidoc -->
+```
+
+## Source Code Context
+{source_ctx}
+
+## Output Format
+
+Generate ONLY the markdown content. Document ALL public classes, methods, and functions
+that appear in the source code context above. Include realistic code examples in the
+project's primary language. Do not invent functions or classes not shown in the source.
+""".strip()
+
+
+# ---------------------------------------------------------------------------
+# Architecture prompt
+# ---------------------------------------------------------------------------
+
+def build_architecture_prompt(pkg: dict[str, Any]) -> str:
+    """Generate prompt for architecture.md — technical deep-dive."""
+
+    source_ctx = _build_source_context(pkg, max_per_lang=8, max_lines=200)
+    title = _make_title(pkg["name"])
+    has_threading = pkg.get("has_threading", False)
+
+    threading_section = ""
+    if has_threading:
+        threading_section = """
+### 5. Threading / Concurrency Model
+- Thread architecture and lifecycle
+- Synchronization mechanisms (mutexes, channels, locks)
+- Async patterns used
+- Potential race conditions or deadlock risks
+"""
+
+    return f"""\
+Generate detailed architecture documentation for the project '{pkg["name"]}'.
+
+## Project Information
+- **Name**: {pkg["name"]}
+- **Complexity Score**: {pkg.get("complexity", 0):.1f} (high complexity)
+- **Lines of Code**: ~{pkg["lines_of_code"]}
+- **Threading Detected**: {has_threading}
+- **Frameworks**: {_format_frameworks(pkg)}
+
+### Languages
+{_format_language_summary(pkg)}
+
+## Instructions
+
+You are an expert technical writer. Analyze the source code below and generate
+a polished `architecture.md` for developers who need to understand the system internals.
+Only describe architecture that is evident from the actual code — do not speculate.
+
+### 1. Title
+```markdown
+# {title} Architecture
+
+> [One-sentence technical tagline]
+```
+
+### 2. System Overview
+- High-level architecture explanation
+- Design philosophy and key decisions
+- How the pieces fit together
+
+### 3. Architecture Diagram
+Use Mermaid `graph TB` or `flowchart TB` to show system layers,
+modules, and data flow.
+
+### 4. Core Components
+For each major module/class/service:
+- Purpose and responsibilities
+- Key interfaces (code blocks)
+- Interactions with other components
+{threading_section}
+### 6. Data Flow
+- How data moves through the system
+- Use a Mermaid `sequenceDiagram` or `flowchart` as appropriate
+
+### 7. Design Patterns
+- Which patterns are used and why
+- Code examples illustrating patterns
+
+### 8. Performance Considerations
+- Known bottlenecks or hot paths
+- Caching, pooling, or optimization strategies
+- Memory and resource management
+
+### 9. Related Documentation
+```markdown
+## Related Documentation
+
+- [Index](./index.md) - Project overview
+- [Function Reference](./function-reference.md) - Detailed API docs
+```
+
+### 10. Footer
+```markdown
+---
+<!-- @generated by aidoc -->
+```
+
+## Source Code Context
+{source_ctx}
+
+## Output Format
+
+Generate ONLY the markdown content for architecture.md.
+Use Mermaid diagrams extensively. Include code blocks showing key structures.
+All diagrams and descriptions must be grounded in the source code provided above.
+""".strip()
+
+
+# ---------------------------------------------------------------------------
+# Public registry
+# ---------------------------------------------------------------------------
+
+PROMPT_BUILDERS: dict[str, Any] = {
+    "index": build_index_prompt,
+    "function-reference": build_function_reference_prompt,
+    "architecture": build_architecture_prompt,
+}
+
+
+def estimate_prompt_tokens(prompt: str) -> int:
+    """Rough token count estimate (1 token ~ 4 chars for English/code)."""
+    return len(prompt) // 4
